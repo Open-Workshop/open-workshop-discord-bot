@@ -21,9 +21,17 @@ class OpenWorkshopNotFoundError(OpenWorkshopError):
     """Raised when the API reports that a requested resource does not exist."""
 
 
+class OpenWorkshopDownloadTooLarge(OpenWorkshopError):
+    """The actual archive exceeds the allowed Discord attachment size."""
+
+    def __init__(self, observed_bytes: int) -> None:
+        super().__init__("Archive exceeds attachment limit")
+        self.observed_bytes = observed_bytes
+
+
 @dataclass(slots=True)
 class DownloadResponse:
-    kind: Literal["zip", "json", "other"]
+    kind: Literal["archive", "json", "other"]
     content_type: str
     data: bytes = b""
     json_data: dict[str, Any] | None = None
@@ -82,7 +90,9 @@ class OpenWorkshopAPI:
             raise OpenWorkshopResponseError("Open Workshop returned a mod without an id.")
         return mod_id, first_item
 
-    async def fetch_download(self, mod_id: int) -> DownloadResponse:
+    async def fetch_download(self, mod_id: int, *, max_bytes: int) -> DownloadResponse:
+        if max_bytes <= 0:
+            raise ValueError("max_bytes must be positive")
         download_info = await self._request_json(
             "POST",
             f"mods/{mod_id}/download-url",
@@ -111,21 +121,42 @@ class OpenWorkshopAPI:
                     f"Open Workshop returned an unexpected download status code: {response.status}."
                 )
 
-            if content_type.startswith("application/json"):
+            if content_type.startswith(("application/json", "application/problem+json")):
                 payload = await self._try_read_json(response)
                 if payload is not None and _extract_problem_code(payload) in {"NOT_FOUND", "MOD_NOT_FOUND"}:
                     raise OpenWorkshopNotFoundError("Open Workshop mod was not found.")
                 raise OpenWorkshopResponseError("Open Workshop returned JSON instead of a download archive.")
 
-            return DownloadResponse(
-                kind="zip",
-                content_type=content_type,
-                data=await response.read(),
-                filename=extract_download_filename(
-                    response.headers.get("content-disposition"),
-                    fallback=fallback_filename,
-                ),
+            content_length = response.headers.get("content-length")
+            if content_length and content_length.isascii() and content_length.isdecimal():
+                declared_size = int(content_length)
+                if declared_size > max_bytes:
+                    raise OpenWorkshopDownloadTooLarge(declared_size)
+
+            data = await self._read_limited(response, max_bytes)
+            filename = extract_download_filename(
+                response.headers.get("content-disposition"),
+                fallback=fallback_filename,
             )
+            if content_type.split(";", 1)[0].strip().lower() in {"application/zstd", "application/x-zstd"}:
+                if filename.lower().endswith(".zip"):
+                    filename = filename[:-4]
+                if not filename.lower().endswith(".tar.zst"):
+                    filename += ".tar.zst"
+            return DownloadResponse(
+                kind="archive",
+                content_type=content_type,
+                data=data,
+                filename=filename,
+            )
+
+    async def _read_limited(self, response: aiohttp.ClientResponse, max_bytes: int) -> bytes:
+        data = bytearray()
+        async for chunk in response.content.iter_chunked(64 * 1024):
+            if len(chunk) > max_bytes - len(data):
+                raise OpenWorkshopDownloadTooLarge(len(data) + len(chunk))
+            data.extend(chunk)
+        return bytes(data)
 
     async def _request_json(
         self,
@@ -170,8 +201,9 @@ class OpenWorkshopAPI:
 
     async def _try_read_json(self, response: aiohttp.ClientResponse) -> dict[str, Any] | None:
         try:
-            return await self._read_json(response)
-        except OpenWorkshopResponseError:
+            payload = json.loads(await self._read_limited(response, 64 * 1024))
+            return payload if isinstance(payload, dict) else None
+        except (OpenWorkshopDownloadTooLarge, json.JSONDecodeError, UnicodeDecodeError):
             return None
 
     def _make_url(self, path: str) -> str:

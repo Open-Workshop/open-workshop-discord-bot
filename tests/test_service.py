@@ -7,17 +7,35 @@ import sys
 import types
 import unittest
 
+from aiohttp import ClientSession, web
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-if "discord" not in sys.modules:
+try:
+    import discord  # noqa: F401
+except ModuleNotFoundError:
     discord_stub = types.ModuleType("discord")
     discord_stub.Color = type("Color", (), {"__init__": lambda self, value=0: setattr(self, "value", value)})
     sys.modules["discord"] = discord_stub
 
-from open_workshop_discord_bot.service import OpenWorkshopAPI
+from open_workshop_discord_bot.service import (
+    OpenWorkshopAPI, OpenWorkshopDownloadTooLarge, OpenWorkshopResponseError,
+)
+
+
+class _DummyContent:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.bytes_read = 0
+
+    async def iter_chunked(self, size):
+        for offset in range(0, len(self.data), min(size, 4)):
+            chunk = self.data[offset : offset + min(size, 4)]
+            self.bytes_read += len(chunk)
+            yield chunk
 
 
 class _DummyResponse:
@@ -33,11 +51,14 @@ class _DummyResponse:
         self._json_payload = json_payload
         self._read_payload = read_payload
         self.headers = headers or {}
+        self.content = _DummyContent(read_payload if json_payload is None else json.dumps(json_payload).encode())
+        self.exited = False
 
     async def __aenter__(self) -> "_DummyResponse":
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
+        self.exited = True
         return False
 
     async def text(self) -> str:
@@ -171,9 +192,9 @@ class OpenWorkshopServiceTests(unittest.TestCase):
         )
         api = OpenWorkshopAPI(session, "https://api.example", request_timeout_seconds=5)
 
-        result = asyncio.run(api.fetch_download(784))
+        result = asyncio.run(api.fetch_download(784, max_bytes=1024))
 
-        self.assertEqual(result.kind, "zip")
+        self.assertEqual(result.kind, "archive")
         self.assertEqual(result.data, b"zip-bytes")
         self.assertEqual(result.filename, "Wolfein_Race.zip")
         self.assertEqual(
@@ -183,6 +204,75 @@ class OpenWorkshopServiceTests(unittest.TestCase):
                 ("GET", download_url),
             ],
         )
+
+    def test_stream_without_length_and_dishonest_length_is_limited(self) -> None:
+        for headers in ({}, {"content-length": "2"}):
+            with self.subTest(headers=headers):
+                response = _DummyResponse(read_payload=b"x" * 100, headers=headers)
+                session = _DummySession({
+                    ("POST", "https://api.example/mods/1/download-url"): _DummyResponse(json_payload={"download_url": "https://storage.example/file"}),
+                    ("GET", "https://storage.example/file"): response,
+                })
+                api = OpenWorkshopAPI(session, "https://api.example", request_timeout_seconds=5)
+                with self.assertRaises(OpenWorkshopDownloadTooLarge):
+                    asyncio.run(api.fetch_download(1, max_bytes=10))
+                self.assertLess(response.content.bytes_read, 100)
+                self.assertTrue(response.exited)
+
+    def test_error_response_body_is_bounded_and_zstd_gets_correct_extension(self) -> None:
+        error = _DummyResponse(status=503, read_payload=b"x" * 100_000)
+        session = _DummySession({
+            ("POST", "https://api.example/mods/1/download-url"): _DummyResponse(json_payload={"download_url": "https://storage.example/file", "filename": "mod.zip"}),
+            ("GET", "https://storage.example/file"): error,
+        })
+        api = OpenWorkshopAPI(session, "https://api.example", request_timeout_seconds=5)
+        with self.assertRaises(OpenWorkshopResponseError):
+            asyncio.run(api.fetch_download(1, max_bytes=200_000))
+        self.assertLess(error.content.bytes_read, 100_000)
+        self.assertTrue(error.exited)
+
+        session.responses[("GET", "https://storage.example/file")] = _DummyResponse(
+            read_payload=b"zstd", headers={"content-type": "application/zstd"}
+        )
+        result = asyncio.run(api.fetch_download(1, max_bytes=100))
+        self.assertEqual(result.filename, "mod.tar.zst")
+
+
+class OpenWorkshopStreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_chunked_response_without_content_length_is_cut_off(self):
+        app = web.Application()
+        disconnected = asyncio.Event()
+        base = ""
+
+        async def download_url(_request):
+            return web.json_response({"download_url": f"{base}/archive", "filename": "mod.zip"})
+
+        async def archive(request):
+            response = web.StreamResponse(headers={"Content-Type": "application/zstd"})
+            await response.prepare(request)
+            try:
+                for _ in range(100):
+                    await response.write(b"x" * 1024)
+                    await asyncio.sleep(0.002)
+            except ConnectionResetError:
+                disconnected.set()
+            return response
+
+        app.router.add_post("/mods/1/download-url", download_url)
+        app.router.add_get("/archive", archive)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        base = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+        try:
+            async with ClientSession() as session:
+                api = OpenWorkshopAPI(session, base, request_timeout_seconds=5)
+                with self.assertRaises(OpenWorkshopDownloadTooLarge):
+                    await api.fetch_download(1, max_bytes=2048)
+                await asyncio.wait_for(disconnected.wait(), 2)
+        finally:
+            await runner.cleanup()
 
 
 if __name__ == "__main__":  # pragma: no cover

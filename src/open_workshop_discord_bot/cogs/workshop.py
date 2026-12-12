@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ..config import BotConfig
-from ..service import OpenWorkshopError, OpenWorkshopNotFoundError
+from ..service import OpenWorkshopDownloadTooLarge, OpenWorkshopError, OpenWorkshopNotFoundError
 from ..storage import StatisticsSnapshot
 from ..utils import (
     explain_invalid_workshop_link,
@@ -34,6 +34,7 @@ LOGGER = logging.getLogger(__name__)
 class WorkshopCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._download_slots = asyncio.Semaphore(self.config.api.max_concurrent_downloads)
         self._registered_commands: list[app_commands.Command] = []
         self._download_context_menu: app_commands.ContextMenu | None = None
 
@@ -181,26 +182,45 @@ class WorkshopCog(commands.Cog):
         except (TypeError, ValueError):
             size_bytes = 0
 
-        if size_bytes > self.api_config.direct_download_threshold_bytes:
-            await self._record_statistics_outcome("direct_link_sent")
-            title_fallback = f"Ого! `{mod_info.get('name', mod_id)}` весит {round(size_bytes / 1024 / 1024, 1)} мегабайт!"
-            await interaction.followup.send(
-                embed=discord.Embed(
-                    title=_safe_format(
-                        self.messages.large_mod_title_template,
-                        title_fallback,
-                        name=mod_info.get("name", mod_id),
-                        size_mb=round(size_bytes / 1024 / 1024, 1),
-                    ),
-                    description=self.messages.large_mod_description,
-                    color=parse_discord_color(self.ui.large_mod_embed_color),
-                ),
-                view=self._build_mod_links_view(mod_id, include_direct_download=True),
-            )
+        limit = self.api_config.direct_download_threshold_bytes
+        discord_limit = getattr(interaction, "filesize_limit", None)
+        if not isinstance(discord_limit, int) or discord_limit <= 0:
+            discord_limit = getattr(getattr(interaction, "guild", None), "filesize_limit", None)
+        if isinstance(discord_limit, int) and not isinstance(discord_limit, bool) and discord_limit > 0:
+            limit = min(limit, discord_limit)
+
+        if size_bytes > limit:
+            await self._send_large_mod(interaction, mod_id, mod_info, size_bytes)
             return
 
         try:
-            download = await self.api.fetch_download(mod_id)
+            # Keep the slot until the attachment has actually been sent; a
+            # completed download waiting on Discord still occupies memory.
+            async with self._download_slots:
+                download = await self.api.fetch_download(mod_id, max_bytes=limit)
+                if download.kind == "archive" and download.data:
+                    await interaction.edit_original_response(content=self.messages.download_started)
+                    elapsed = format_duration(time.perf_counter() - started_at)
+                    duration_fallback = f"Ваш запрос занял `{elapsed}`"
+                    with BytesIO(download.data) as body:
+                        file = discord.File(body, filename=download.filename or f"mod-{mod_id}.zip")
+                        try:
+                            await interaction.followup.send(
+                                content=_safe_format(
+                                    self.messages.download_duration_template,
+                                    duration_fallback,
+                                    elapsed=elapsed,
+                                ),
+                                file=file,
+                                view=self._build_mod_links_view(mod_id, include_direct_download=False),
+                            )
+                        finally:
+                            file.close()
+                    await self._record_statistics_outcome("file_sent")
+                    return
+        except OpenWorkshopDownloadTooLarge as exc:
+            await self._send_large_mod(interaction, mod_id, mod_info, exc.observed_bytes)
+            return
         except OpenWorkshopNotFoundError:
             await self._record_statistics_outcome("mod_not_found")
             await interaction.followup.send(self.messages.mod_not_found)
@@ -214,25 +234,6 @@ class WorkshopCog(commands.Cog):
             await interaction.followup.send(self.messages.server_unavailable)
             return
 
-        if download.kind == "zip" and download.data:
-            await self._record_statistics_outcome("file_sent")
-            await interaction.edit_original_response(content=self.messages.download_started)
-            elapsed = format_duration(time.perf_counter() - started_at)
-            duration_fallback = f"Ваш запрос занял `{elapsed}`"
-            await interaction.followup.send(
-                content=_safe_format(
-                    self.messages.download_duration_template,
-                    duration_fallback,
-                    elapsed=elapsed,
-                ),
-                file=discord.File(
-                    BytesIO(download.data),
-                    filename=download.filename or f"mod-{mod_id}.zip",
-                ),
-                view=self._build_mod_links_view(mod_id, include_direct_download=False),
-            )
-            return
-
         LOGGER.warning(
             "Unexpected download response for mod %s with content type %s",
             mod_id,
@@ -240,6 +241,23 @@ class WorkshopCog(commands.Cog):
         )
         await self._record_statistics_outcome("failed_request")
         await interaction.followup.send(self.messages.unexpected_response)
+
+    async def _send_large_mod(self, interaction, mod_id: int, mod_info: dict, size_bytes: int) -> None:
+        await self._record_statistics_outcome("direct_link_sent")
+        title_fallback = f"Ого! `{mod_info.get('name', mod_id)}` весит {round(size_bytes / 1024 / 1024, 1)} мегабайт!"
+        await interaction.followup.send(
+            embed=discord.Embed(
+                title=_safe_format(
+                    self.messages.large_mod_title_template,
+                    title_fallback,
+                    name=mod_info.get("name", mod_id),
+                    size_mb=round(size_bytes / 1024 / 1024, 1),
+                ),
+                description=self.messages.large_mod_description,
+                color=parse_discord_color(self.ui.large_mod_embed_color),
+            ),
+            view=self._build_mod_links_view(mod_id, include_direct_download=True),
+        )
 
     def _build_mod_links_view(self, mod_id: int, *, include_direct_download: bool) -> discord.ui.View:
         view = discord.ui.View()

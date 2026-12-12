@@ -67,6 +67,7 @@ class BotConfigHealthTests(unittest.TestCase):
                 "base_url": "https://api.example",
                 "website_url": "https://site.example",
                 "direct_download_threshold_bytes": 1,
+                "max_concurrent_downloads": 2,
                 "request_timeout_seconds": 1.0,
             },
             "storage": {

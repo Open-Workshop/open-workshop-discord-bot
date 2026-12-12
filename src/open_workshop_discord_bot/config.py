@@ -40,6 +40,7 @@ class ApiConfig:
     base_url: str
     website_url: str
     direct_download_threshold_bytes: int
+    max_concurrent_downloads: int
     request_timeout_seconds: float
 
 
@@ -183,6 +184,12 @@ class BotConfig:
                 api_section,
                 "direct_download_threshold_bytes",
                 "api.direct_download_threshold_bytes",
+                minimum=1,
+            ),
+            max_concurrent_downloads=_required_int(
+                api_section,
+                "max_concurrent_downloads",
+                "api.max_concurrent_downloads",
                 minimum=1,
             ),
             request_timeout_seconds=_required_float(

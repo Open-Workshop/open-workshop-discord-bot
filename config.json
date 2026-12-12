@@ -15,6 +15,7 @@
     "base_url": "https://api.openworkshop.miskler.ru",
     "website_url": "https://openworkshop.miskler.ru",
     "direct_download_threshold_bytes": 10485760,
+    "max_concurrent_downloads": 2,
     "request_timeout_seconds": 20
   },
   "storage": {

@@ -95,6 +95,7 @@ class BotConfigHealthTests(unittest.TestCase):
                 "download_started": "started",
                 "download_duration_template": "{elapsed}",
                 "large_mod_title_template": "{name}",
+                "large_mod_unknown_size_title": "{name}",
                 "large_mod_description": "desc",
                 "mod_not_found": "missing",
                 "unexpected_response": "unexpected",

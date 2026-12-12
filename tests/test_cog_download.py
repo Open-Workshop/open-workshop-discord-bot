@@ -70,7 +70,7 @@ class DownloadCogTests(unittest.IsolatedAsyncioTestCase):
         cog._send_large_mod = AsyncMock()
         await cog._handle_download(self.interaction(AsyncMock()), "https://openworkshop.miskler.ru/mod/1")
         cog._send_large_mod.assert_awaited_once()
-        self.assertEqual(cog._send_large_mod.await_args.args[-1], 20)
+        self.assertIsNone(cog._send_large_mod.await_args.args[-1])
         await asyncio.wait_for(cog._download_slots.acquire(), 1)
         cog._download_slots.release()
 
@@ -90,3 +90,12 @@ class DownloadCogTests(unittest.IsolatedAsyncioTestCase):
             await task
         await asyncio.wait_for(cog._download_slots.acquire(), 1)
         cog._download_slots.release()
+
+    async def test_unknown_total_does_not_claim_observed_prefix_is_the_file_size(self):
+        cog = self.make_cog(AsyncMock())
+        cog.config.messages.large_mod_unknown_size_title = "Large archive: {name}"
+        cog.config.messages.large_mod_description = "Use the link"
+        cog.config.ui = SimpleNamespace(large_mod_embed_color="blurple")
+        interaction = self.interaction(AsyncMock())
+        await cog._send_large_mod(interaction, 1, {"name": "mod"}, None)
+        self.assertEqual(interaction.followup.send.await_args.kwargs["embed"].title, "Large archive: mod")

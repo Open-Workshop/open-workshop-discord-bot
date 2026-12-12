@@ -85,6 +85,7 @@ class MessagesConfig:
     download_started: str
     download_duration_template: str
     large_mod_title_template: str
+    large_mod_unknown_size_title: str
     large_mod_description: str
     mod_not_found: str
     unexpected_response: str
@@ -312,6 +313,11 @@ class BotConfig:
                 messages_section,
                 "large_mod_title_template",
                 "messages.large_mod_title_template",
+            ),
+            large_mod_unknown_size_title=_required_string(
+                messages_section,
+                "large_mod_unknown_size_title",
+                "messages.large_mod_unknown_size_title",
             ),
             large_mod_description=_required_string(
                 messages_section,

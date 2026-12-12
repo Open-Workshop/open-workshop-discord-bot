@@ -67,6 +67,7 @@
     "download_started": "Сейчас пришлю...",
     "download_duration_template": "Ваш запрос занял `{elapsed}`",
     "large_mod_title_template": "Ого! `{name}` весит {size_mb} мегабайт!",
+    "large_mod_unknown_size_title": "Архив `{name}` слишком большой для отправки в чат.",
     "large_mod_description": "Скачай его по прямой ссылке :smirk_cat:",
     "mod_not_found": "На сервере нету этого мода :(",
     "unexpected_response": "Сервер прислал неожиданный ответ 😧"

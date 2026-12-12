@@ -24,9 +24,10 @@ class OpenWorkshopNotFoundError(OpenWorkshopError):
 class OpenWorkshopDownloadTooLarge(OpenWorkshopError):
     """The actual archive exceeds the allowed Discord attachment size."""
 
-    def __init__(self, observed_bytes: int) -> None:
+    def __init__(self, observed_bytes: int, *, known_total: int | None = None) -> None:
         super().__init__("Archive exceeds attachment limit")
         self.observed_bytes = observed_bytes
+        self.known_total = known_total
 
 
 @dataclass(slots=True)
@@ -131,7 +132,7 @@ class OpenWorkshopAPI:
             if content_length and content_length.isascii() and content_length.isdecimal():
                 declared_size = int(content_length)
                 if declared_size > max_bytes:
-                    raise OpenWorkshopDownloadTooLarge(declared_size)
+                    raise OpenWorkshopDownloadTooLarge(declared_size, known_total=declared_size)
 
             data = await self._read_limited(response, max_bytes)
             filename = extract_download_filename(

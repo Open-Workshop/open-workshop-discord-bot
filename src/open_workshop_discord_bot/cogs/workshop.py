@@ -219,7 +219,7 @@ class WorkshopCog(commands.Cog):
                     await self._record_statistics_outcome("file_sent")
                     return
         except OpenWorkshopDownloadTooLarge as exc:
-            await self._send_large_mod(interaction, mod_id, mod_info, exc.observed_bytes)
+            await self._send_large_mod(interaction, mod_id, mod_info, exc.known_total)
             return
         except OpenWorkshopNotFoundError:
             await self._record_statistics_outcome("mod_not_found")
@@ -242,16 +242,21 @@ class WorkshopCog(commands.Cog):
         await self._record_statistics_outcome("failed_request")
         await interaction.followup.send(self.messages.unexpected_response)
 
-    async def _send_large_mod(self, interaction, mod_id: int, mod_info: dict, size_bytes: int) -> None:
+    async def _send_large_mod(self, interaction, mod_id: int, mod_info: dict, size_bytes: int | None) -> None:
         await self._record_statistics_outcome("direct_link_sent")
-        title_fallback = f"Ого! `{mod_info.get('name', mod_id)}` весит {round(size_bytes / 1024 / 1024, 1)} мегабайт!"
+        if size_bytes is None:
+            title_template = self.messages.large_mod_unknown_size_title
+            size_mb = ""
+        else:
+            title_template = self.messages.large_mod_title_template
+            size_mb = round(size_bytes / 1024 / 1024, 1)
         await interaction.followup.send(
             embed=discord.Embed(
                 title=_safe_format(
-                    self.messages.large_mod_title_template,
-                    title_fallback,
+                    title_template,
+                    str(mod_info.get("name", mod_id)),
                     name=mod_info.get("name", mod_id),
-                    size_mb=round(size_bytes / 1024 / 1024, 1),
+                    size_mb=size_mb,
                 ),
                 description=self.messages.large_mod_description,
                 color=parse_discord_color(self.ui.large_mod_embed_color),

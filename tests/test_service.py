@@ -90,7 +90,7 @@ class OpenWorkshopServiceTests(unittest.TestCase):
             {
                 ("GET", "https://api.example/mods/784"): _DummyResponse(
                     status=200,
-                    json_payload={"id": 784, "name": "Wolfein Race", "size": 1234},
+                    json_payload={"id": 784, "name": "Wolfein Race", "size_direct": 1234},
                 )
             }
         )
@@ -113,7 +113,7 @@ class OpenWorkshopServiceTests(unittest.TestCase):
                             {
                                 "id": 784,
                                 "name": "Wolfein Race",
-                                "size": 1234,
+                                "size_direct": 1234,
                                 "source": "steam",
                                 "source_id": 3701480464,
                             }
@@ -146,7 +146,7 @@ class OpenWorkshopServiceTests(unittest.TestCase):
                             {
                                 "id": 107531,
                                 "name": "Planet Ribbonia",
-                                "size": 1616434,
+                                "size_direct": 1616434,
                                 "source": "factorio",
                                 "source_id": "ribbonia",
                             }

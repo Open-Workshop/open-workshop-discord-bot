@@ -31,7 +31,7 @@ class DownloadCogTests(unittest.IsolatedAsyncioTestCase):
         )
         bot = SimpleNamespace(config=config, api_client=SimpleNamespace(fetch_download=fetch))
         cog = WorkshopCog(bot)
-        cog._fetch_mod_info = AsyncMock(return_value=(1, {"name": "mod", "size": None}))
+        cog._fetch_mod_info = AsyncMock(return_value=(1, {"name": "mod", "size_direct": None}))
         cog._record_statistics_outcome = AsyncMock()
         cog._build_mod_links_view = lambda *_args, **_kwargs: None
         return cog
@@ -43,6 +43,15 @@ class DownloadCogTests(unittest.IsolatedAsyncioTestCase):
             edit_original_response=AsyncMock(),
             filesize_limit=5,
         )
+
+    async def test_known_direct_size_skips_archive_download(self):
+        fetch = AsyncMock()
+        cog = self.make_cog(fetch)
+        cog._fetch_mod_info = AsyncMock(return_value=(1, {"name": "mod", "size_direct": 20, "size_torrent": 3}))
+        cog._send_large_mod = AsyncMock()
+        await cog._handle_download(self.interaction(AsyncMock()), "https://openworkshop.miskler.ru/mod/1")
+        fetch.assert_not_awaited()
+        self.assertEqual(cog._send_large_mod.await_args.args[-1], 20)
 
     async def test_slot_stays_held_until_discord_finishes_sending(self):
         sending = asyncio.Event()

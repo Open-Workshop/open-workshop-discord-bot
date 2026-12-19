@@ -178,7 +178,7 @@ class WorkshopCog(commands.Cog):
             return
 
         try:
-            size_bytes = int(mod_info.get("size", 0) or 0)
+            size_bytes = int(mod_info.get("size_direct", 0) or 0)
         except (TypeError, ValueError):
             size_bytes = 0
 
